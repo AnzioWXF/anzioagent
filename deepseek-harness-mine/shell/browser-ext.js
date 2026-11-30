@@ -23,6 +23,7 @@ const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const vm = require('vm')
+const { net } = require('electron')
 
 const EXT_DIR_NAME = 'browser-extensions'
 // 一次加载的规则上限：两张中文规则表约 5 万条，留够余量；再多就是有人在塞整站镜像，直接截断
@@ -460,10 +461,12 @@ function createExtRuntime(options) {
       },
       writeRules: (lines) => { try { return writeRules(ext.id, lines) } catch (e) { note('warn', 'ext-bg', '规则写入失败', { ext: ext.id, error: String((e && e.message) || e) }); return false } },
       // 只允许 http/https：常驻脚本不需要 file:// 那些
+      // 走 Electron 的网络栈，不用 Node 自带的那套：后者在对端关闭连接时
+      // 会从 socket 回调里抛不可捕获的断言，2026-11-30 启动弹窗就是它。
       fetch: async (url, init) => {
         const u = String(url || '')
         if (!/^https?:\/\//i.test(u)) throw new Error('只允许 http/https')
-        return fetch(u, init)
+        return net.fetch(u, init)
       },
       setTimeout: (fn, ms, ...args) => { const t = setTimeout(() => { localTimers.delete(t); try { fn(...args) } catch { /* 忽略 */ } }, ms); localTimers.add(t); return t },
       setInterval: (fn, ms, ...args) => { const t = setInterval(() => { try { fn(...args) } catch { /* 忽略 */ } }, ms); localTimers.add(t); return t },
