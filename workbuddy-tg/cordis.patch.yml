@@ -1,0 +1,14 @@
+# dsh-workbuddy-tg — 天工专用 bundle patch。
+#
+# 只挂一行 Host 插件；provider 路由由插件自己注册，名字带本包前缀：
+#
+#   dsh-workbuddy-tg/intl → https://www.workbuddy.ai
+#   dsh-workbuddy-tg/cn   → https://www.workbuddy.cn
+#
+# 令牌存在 <DSH_HOME>/dsh-workbuddy/credentials.json（不混进宿主的 .credentials.yaml）。
+# 首次使用在天工输入框敲 `/workbuddy login cn` 完成授权。
+
+- insert:
+    - id: workbuddy-tg
+      name: 'dsh-workbuddy-tg'
+      config: {}

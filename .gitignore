@@ -12,6 +12,10 @@
 !/deepseek-harness-mine/shell/
 !/deepseek-harness-mine/plugin/
 
+# 天工自己的 WorkBuddy provider 插件（2026-12-07）。它不进 profile 的 node_modules
+# 以外任何地方，源码只这一份；改完要重新装一次 profile 才生效。
+!/workbuddy-tg/
+
 # 引擎原样快照（官方 dsh-v0.2.1-alpha.2 的提交内容；2026-10-21 拆掉 .git 后进仓）。
 # 只收官方 git 跟踪的那份源码；装完依赖、重建产物后长出来的东西不进仓。
 !/deepseek-harness-origin/

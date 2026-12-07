@@ -1,0 +1,46 @@
+{
+  "name": "dsh-workbuddy-tg",
+  "version": "0.8.8-tg.1",
+  "description": "天工专用：把 WorkBuddy（大陆版/海外版）的模型接成天工的 LLM provider，用 WorkBuddy 账号积分出字",
+  "type": "module",
+  "private": true,
+  "main": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./client": "./client/index.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.webp"
+  },
+  "files": [
+    "src",
+    "client",
+    "docs",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.webp",
+    "icon-mask.png",
+    "README.md"
+  ],
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "llm-provider",
+    "workbuddy",
+    "tiangong"
+  ],
+  "engines": {
+    "node": ">=20.11"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": []
+    }
+  },
+  "license": "MIT"
+}
