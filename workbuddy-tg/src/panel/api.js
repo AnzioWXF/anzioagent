@@ -631,12 +631,28 @@ export function registerWorkbuddyApi(ctx, adapters, options = {}) {
         const outcome = await claimDailyCheckin(ctx, slot)
         const meta = await readMeta(ctx, slot)
         if (meta !== undefined) {
-          setCredential(slot.metaRef, JSON.stringify({
-            ...meta,
-            checkin: { day: localDayKey(), at: Date.now(), reason: '手动', ...outcome }
-          }))
+          // 被拒（already / inactive）**不能覆盖**当天已有的成功记录，否则界面会从
+          // "已领到 100" 退回成"今天签过了"，而实际什么都没变。只有真领到了、或者
+          // 当天还没有过成功记录时才写。
+          const previous = meta.checkin
+          const keepSuccess = previous !== null && typeof previous === 'object'
+            && previous.day === localDayKey() && previous.claimed === true && outcome.claimed !== true
+          if (!keepSuccess) {
+            setCredential(slot.metaRef, JSON.stringify({
+              ...meta,
+              checkin: { day: localDayKey(), at: Date.now(), reason: '手动', ...outcome }
+            }))
+          }
         }
-        sendJson(res, 200, { region: region.id, account: accountOf(slot), ...outcome, ...(await statePayload(ctx, adapters)) })
+        // 不再回传 todayCheckedIn：checkin-status 那组字段在服务端整片是空的
+        //（active/start_time/end_time 全空、today_checked_in 恒 false），而当天
+        // 照样会发 100 分。它不构成事实，回传只会让客户端拿它做错判断。
+        sendJson(res, 200, {
+          region: region.id,
+          account: accountOf(slot),
+          ...outcome,
+          ...(await statePayload(ctx, adapters))
+        })
         return
       }
 

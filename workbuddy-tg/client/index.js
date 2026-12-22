@@ -774,6 +774,11 @@ window.__ModuleLoader__.load({
           // needs the count; whether each one is callable is the panel's own row's business,
           // and a second field saying it never had a reader.
           accounts: (region.accounts ?? []).length,
+          // 胶囊的签到按钮要判断"今天领到过没有"。这份快照是两个消费方共用的，
+          // 少一个字段，按钮就永远显示"每日签到"、永远可点 —— 而界面上分不清是
+          // 字段缺失还是真没签。签到状态与当天记录都在这里带上。
+          checkin: region.checkin ?? null,
+          lastClaim: region.lastClaim ?? null,
           models
         }
       }
@@ -1285,12 +1290,11 @@ window.__ModuleLoader__.load({
       const checkin = region?.checkin
       const models = region === undefined ? undefined : modelMap[region.id]
 
-      // The status endpoint and the claim endpoint disagree while an activity
-      // is winding down (status says "not checked in", the claim answers
-      // 10001), so a claim recorded for today also counts as checked in.
+      // 只有真领到才算今天签过。already（被拒）不算 —— 那个拒绝在活动没开、
+      // 或者重启后又自动领一次时都会出现，把它当成"签过了"就等于把失败记成成功。
       const lastClaim = region?.lastClaim
       const claimedToday = lastClaim !== null && lastClaim !== undefined &&
-        lastClaim.day === localDayKey() && (lastClaim.claimed === true || lastClaim.already === true)
+        lastClaim.day === localDayKey() && lastClaim.claimed === true
 
       const modelsLoading = region?.loggedIn === true && (models === undefined || models.loading === true)
       const query = searches[region?.id ?? ''] ?? ''
@@ -1730,21 +1734,24 @@ window.__ModuleLoader__.load({
         const rowCheckin = entry.checkin
         if (rowCheckin?.supported !== true || rowCheckin.ok !== true) return null
         const claimedToday = entry.lastClaim !== null && entry.lastClaim !== undefined &&
-          entry.lastClaim.day === localDayKey() &&
-          (entry.lastClaim.claimed === true || entry.lastClaim.already === true)
-        const checkedIn = rowCheckin.todayCheckedIn === true || claimedToday
+          entry.lastClaim.day === localDayKey() && entry.lastClaim.claimed === true
+        // 只有"真领到"才算签过。already（被拒）不算，活动那组字段也不采信
+        //（它整片是空的，见胶囊那边的注释）。没领到就让按钮留着可点。
+        const checkedIn = claimedToday
         return h('button', {
           key: 'checkin',
           type: 'button',
           className: 'wb-btn',
-          disabled: busy === `checkin:${entry.id}` || !entry.loggedIn || checkedIn || !rowCheckin.active,
+          disabled: busy === `checkin:${entry.id}` || !entry.loggedIn || checkedIn,
           // The automatic claim is the normal path, so its outcome lives in the
           // tooltip rather than in a row of its own.
           title: entry.lastClaim?.claimed === true
             ? t('lastClaim')(formatTime(entry.lastClaim.at, t('unknown')), t('claimResult')(entry.lastClaim.credit ?? 0))
             : undefined,
           onClick: () => void act(`checkin:${entry.id}`, '/checkin', { region: entry.id })
-        }, busy === `checkin:${entry.id}` ? t('claiming') : (checkedIn ? t('checkedIn') : t('claim')))
+        }, busy === `checkin:${entry.id}`
+          ? t('claiming')
+          : (checkedIn ? t('checkedIn') : t('claim')))
       }
 
       /**
@@ -1941,21 +1948,70 @@ window.__ModuleLoader__.load({
     /**
      * 输入框工具行上的余额胶囊：只在当前会话选的是 WorkBuddy 的模型时才出现。
      *
-     * 「选的是哪个模型」不自己猜，读 ui-model-selection 的 per-session 目录
-     * （ctx.modelDirectories）——那是模型选择器自己的事实来源，两边永远一致。
-     * 没装那个插件、或者会话还没定下选择，都不显示。
+     * 「当前是哪个模型」以会话自带的 modelSelection 投影为准 —— 模型选择器
+     * 显示的也是这一条（next 优先、回落 lastUsed），两边同源。以前读的是
+     * ui-model-selection 的目录，那条路会抛（会话没 scope / 没 binding）、
+     * 也会在模型目录为空时把 current 强制成 null，两处都被 catch 成"没选我"，
+     * 胶囊于是静悄悄消失、日志一个字没有。
      *
      * 金额复用 stateService 的快照（它本来就每 5 分钟读一次 /state），签到走面板
      * 同一个 /checkin 路由。样式全用内联：设置页那套 CSS 只有面板打开时才注入。
      */
     const NO_SUBSCRIBE = () => () => {}
 
-    function WorkBuddyBalance({ directory }) {
-      const selection = React.useSyncExternalStore(
+    /**
+     * 会话当前那条模型选择投影。
+     * @returns undefined = 会话还没报出这条事实；对象 = 已知（next / lastUsed 可能都为 null，
+     * 那是"确实还没选过"，与"读不到"不是一件事）。
+     */
+    function useSessionModelSelection(sessions, sessionId) {
+      const face = React.useMemo(() => {
+        if (sessionId === undefined || sessionId === null) return null
+        try {
+          const binding = sessions?.binding?.(sessionId)
+          const projected = binding?.session?.projections?.faceOf?.('modelSelection')
+          return typeof projected?.getSnapshot === 'function' && typeof projected?.subscribe === 'function'
+            ? projected
+            : null
+        } catch {
+          return null
+        }
+      }, [sessions, sessionId])
+      const subscribe = React.useCallback(
+        (onChange) => (face === null ? () => {} : face.subscribe(onChange)),
+        [face]
+      )
+      const read = React.useCallback(
+        () => (face === null ? undefined : face.getSnapshot()),
+        [face]
+      )
+      return React.useSyncExternalStore(subscribe, read, read)
+    }
+
+    function WorkBuddyBalance({ sessionId, sessions, modelDirectories }) {
+      // 主依据：会话自己的选择（权威、带订阅、不会抛）。
+      const projection = useSessionModelSelection(sessions, sessionId)
+      // 兜底：会话还没选过模型时，模型选择器的目录里带着装配单给的默认模型。
+      // directoryFor 会抛（会话没 scope / 没 binding），抛了要留痕，不许静默降级成"没选我"。
+      const directory = React.useMemo(() => {
+        try {
+          // 目录服务用 getter 传入：它可能比本插件晚就绪，取值要发生在渲染时而不是注册时。
+          const resolved = typeof modelDirectories === 'function' ? modelDirectories() : modelDirectories
+          if (resolved === null || resolved === undefined) return null
+          return resolved.directoryFor?.(sessionId)?.store ?? null
+        } catch {
+          report('directory-for-failed')
+          return null
+        }
+      }, [modelDirectories, sessionId])
+      const directoryCurrent = React.useSyncExternalStore(
         typeof directory?.subscribe === 'function' ? directory.subscribe : NO_SUBSCRIBE,
         () => (typeof directory?.getSnapshot === 'function' ? directory.getSnapshot()?.current ?? null : null),
         () => null
       )
+      const projectionKnown = projection !== undefined && projection !== null
+      const projected = projectionKnown ? (projection.next ?? projection.lastUsed ?? null) : null
+      const selection = projected ?? directoryCurrent
       const snapshot = React.useSyncExternalStore(
         stateService.subscribe,
         stateService.getSnapshot,
@@ -1968,6 +2024,13 @@ window.__ModuleLoader__.load({
       const provider = typeof selection?.provider === 'string' ? selection.provider : ''
       // 只认本插件注册的两条路由；别的 provider（含默认的 deepseek-official）一律不占位。
       const mine = provider.startsWith('dsh-workbuddy-tg/')
+
+      // 两条路都读不到模型事实时留一行记录：会话还没就绪是正常的等待，
+      // 会话已经报过投影却仍读不到才是坏了 —— 那正是这个胶囊消失过的样子。
+      const missing = selection === null || selection === undefined
+      React.useEffect(() => {
+        if (missing) report(projectionKnown ? 'model-selection-missing' : 'model-selection-pending')
+      }, [missing, projectionKnown])
 
       const providers = Object.values(snapshot?.providers ?? {})
       const cn = providers.find((entry) => entry.region === 'cn') ?? providers[0]
@@ -1983,8 +2046,11 @@ window.__ModuleLoader__.load({
         try {
           const result = await request('/checkin', { method: 'POST', body: JSON.stringify({ region: 'cn' }) })
           if (result.claimed === true) setNote(`签到成功，+${result.credit ?? 0} 积分`)
-          else if (result.already === true) setNote('今天已经签过了')
-          else if (result.inactive === true) setNote('当前没有可领取的签到活动')
+          else if (result.already === true) {
+            // 上游回"今天已签过"。它这么说的时候，当天要么确实领过了，
+            // 要么领不到 —— 这两种在它那儿同一个码，原话照给，别自己编。
+            setNote(result.reason ?? '今天已经签过了')
+          } else if (result.inactive === true) setNote(result.reason ?? '今天没有可领取的签到活动')
           else setNote(result.reason ?? '签到失败')
           await stateService.refresh().catch(() => undefined)
         } catch (error) {
@@ -1993,6 +2059,16 @@ window.__ModuleLoader__.load({
           setBusy(false)
         }
       }
+
+      // 今天到底签到了没有：只看真金白银 —— 当天有没有领到过积分。
+      //
+      // checkin-status 那组字段整片是空的（active/start_time/end_time/claim_button_text
+      // 全空，today_checked_in 恒 false），可当天照样发了 100 分。拿它判断"活动没开"
+      // 会把已到账的日子也说成没活动，所以这里一个字都不采信它。
+      // 没领到就是没领到，按钮留着可点，点一下让上游自己回答。
+      const todayClaim = cn?.lastClaim?.day === localDayKey() && cn.lastClaim.claimed === true
+      const checkinLabel = todayClaim ? '今日已签到' : '每日签到'
+      const checkinDisabled = busy || todayClaim || signedIn !== true
 
       const pill = {
         display: 'inline-flex',
@@ -2054,20 +2130,20 @@ window.__ModuleLoader__.load({
             ? h('div', { style: { display: 'flex', gap: 8, marginTop: 8 } },
               h('button', {
                 type: 'button',
-                disabled: busy,
+                disabled: checkinDisabled,
                 onClick: () => void runCheckin(),
                 style: {
                   flex: 1,
                   height: 26,
                   borderRadius: 6,
-                  border: '1px solid #2e9d55',
-                  background: busy ? 'transparent' : '#2e9d55',
-                  color: busy ? 'inherit' : '#fff',
+                  border: `1px solid ${checkinDisabled ? 'var(--dsw-alias-border-l1, #3a3f47)' : '#2e9d55'}`,
+                  background: busy ? 'transparent' : (checkinDisabled ? 'transparent' : '#2e9d55'),
+                  color: busy || checkinDisabled ? 'inherit' : '#fff',
                   fontSize: 12,
-                  cursor: busy ? 'default' : 'pointer',
+                  cursor: checkinDisabled ? 'default' : 'pointer',
                   fontFamily: 'inherit'
                 }
-              }, busy ? '签到中…' : '每日签到'),
+              }, busy ? '签到中…' : checkinLabel),
               h('button', {
                 type: 'button',
                 onClick: () => void stateService.refresh().catch(() => undefined),
@@ -2150,24 +2226,32 @@ window.__ModuleLoader__.load({
           }, (props) => h(WorkBuddySettings, { ...props, t })))
 
           // 输入框工具行常驻的余额胶囊：只在会话当前选的是本插件的模型时出现。
-          // 选择状态读 ui-model-selection 的 per-session 目录（ctx.modelDirectories）——
-          // 和模型选择器同一份事实来源，不自己另存一份，避免两边对不上。
           //
-          // 用 ctx.inject 等服务就绪再注册：直接 get() 可能撞上服务还没装好的那一刻，
-          // 那样拿到的永远是 null，胶囊就再也不出现了。
-          ctx.inject(['modelDirectories'], (modelScope) => {
-            modelScope.slots.inject('conversation.input.right', () => modelScope.slots.register({
+          // 外层只等 sessions（客户端核心服务，界面本来就建在它上面）；不再把注册挂在
+          // ['modelDirectories'] 的就绪上 —— 那样服务一直不就绪，注册代码根本不执行，
+          // 槽位永远空，和"没选我"长得一模一样、还查不出来。modelDirectories 只是
+          // 兜底，用 getter 在渲染时现取，缺了不影响胶囊（主依据是会话自己的投影）。
+          ctx.inject(['sessions'], (scope) => {
+            scope.slots.inject('conversation.input.right', () => scope.slots.register({
               name: 'conversation.input.right',
               id: 'workbuddy-balance',
               order: 40,
-              inject: (sessionId) => {
-                try {
-                  return { directory: modelScope.modelDirectories.directoryFor(sessionId)?.store ?? null }
-                } catch {
-                  return { directory: null }
+              inject: (sessionId) => ({
+                sessionId,
+                sessions: scope.sessions,
+                modelDirectories: () => {
+                  try {
+                    return ctx.get('modelDirectories') ?? null
+                  } catch {
+                    return null
+                  }
                 }
-              }
-            }, (props) => h(WorkBuddyBalance, { directory: props.directory })))
+              })
+            }, (props) => h(WorkBuddyBalance, {
+              sessionId: props.sessionId,
+              sessions: props.sessions,
+              modelDirectories: props.modelDirectories
+            })))
           })
 
           // Optional integration surface for a selector-style plugin: the enabled models,

@@ -195,6 +195,13 @@ async function rememberClaim(ctx, region, outcome) {
   try {
     const meta = await readMeta(ctx, region)
     if (meta === undefined) return
+    // 一次重启就会再跑一次自动领取，上游回"今天已签过"（already）。那条拒绝若覆盖
+    // 当天已有的成功记录，界面就从"已领到 100"退回成"今天签过了" —— 而积分其实
+    // 早就到账。所以被拒不许覆盖当天的成功；只有真领到了才写。
+    const previous = meta.checkin
+    const keepSuccess = previous !== null && typeof previous === 'object'
+      && previous.day === localDayKey() && previous.claimed === true && outcome.claimed !== true
+    if (keepSuccess) return
     setCredential(region.metaRef, JSON.stringify({
       ...meta,
       checkin: { day: localDayKey(), at: Date.now(), ...outcome }
